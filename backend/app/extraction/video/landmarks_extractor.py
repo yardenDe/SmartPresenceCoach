@@ -4,14 +4,14 @@ from typing import Any
 from mediapipe.tasks.python.vision import PoseLandmark, PoseLandmarkerResult
 
 from core.logger import get_logger
-from vision.config import FrameLandmarks, Landmark
-from vision.mediapipe_detector import MediaPipeDetector
+from extraction.video.config import FrameLandmarks, Landmark
+from extraction.video.mediapipe_detector import MediaPipeDetector
 
 
 logger = get_logger("app.vision.pipeline")
 
 
-class VisionPipeline:
+class LandmarksExtractor:
     def __init__(
         self,
         detector: MediaPipeDetector,

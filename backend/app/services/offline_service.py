@@ -1,30 +1,26 @@
-from itertools import zip_longest
-
+import av
 from fastapi import UploadFile
 
-from core.exceptions import AppError, NoLandmarksError, VisionProcessingError
+from analytics.config import ANALYSIS_WINDOW_SECONDS
+from core.exceptions import AppError, InvalidVideoError, NoLandmarksError, VisionProcessingError
 from core.logger import get_logger
-from media.audio_extractor import AudioExtractor
-from media.frame_extractor import FrameExtractor
-from media.storage import storage
+from db.models.analysis import AudioFeatureRecord, Transcript, VideoMetric
+from media.media_reader import MediaReader
+from media.storage import Storage
 from schemas.offline import OfflineResponse
 from services.analysis_service import AnalysisService
 from services.session_service import SessionService
 
-CHUNK_SECONDS = 3
+
 
 class OfflineService:
     def __init__(
         self,
-        storage: storage,
-        frame_extractor: FrameExtractor,
-        audio_extractor: AudioExtractor,
+        storage: Storage,
         analysis_service: AnalysisService,
         session_service: SessionService,
     ):
         self.storage = storage
-        self.frame_extractor = frame_extractor
-        self.audio_extractor = audio_extractor
         self.analysis_service = analysis_service
         self.session_service = session_service
         self.logger = get_logger("app.services.offline")
@@ -46,32 +42,55 @@ class OfflineService:
         try:
             self.session_service.require_owned_session(user_id, session_id)
             video_path = await self.storage.save_temp(video)
+            reader = MediaReader(video_path)
 
-            video_chunks = self.frame_extractor.get_chunks(video_path, CHUNK_SECONDS)
-            audio_chunks = self.audio_extractor.stream(video_path, CHUNK_SECONDS)
+            records = []
 
-            analyzed_count = 0
-
-            for chunk_index, (frames, audio) in enumerate(
-                zip_longest(video_chunks, audio_chunks),
-                start=1,
-            ):
-                snapshot = self.analysis_service.process(
-                    session_id=session_id,
-                    timestamp=float((chunk_index - 1) * CHUNK_SECONDS),
-                    frames=frames,
-                    audio=audio,
+            for chunk in reader.iter_video_chunks(ANALYSIS_WINDOW_SECONDS):
+                self.logger.debug(
+                    "event=offline.video.chunk session_id=%s start_time=%.3f end_time=%.3f frames=%s",
+                    session_id, chunk.start_time, chunk.end_time, len(chunk.frames),
                 )
+                visual = self.analysis_service.analyze_video(chunk.frames)
+                self.logger.debug(
+                    "event=offline.video.analyzed session_id=%s start_time=%.3f has_metrics=%s",
+                    session_id, chunk.start_time, visual is not None,
+                )
+                if visual is not None:
+                    records.append(VideoMetric(
+                        session_id=session_id,
+                        start_time=chunk.start_time,
+                        end_time=chunk.end_time,
+                        **visual.model_dump(),
+                    ))
 
-                if snapshot is None:
-                    continue
+            for audio in reader.read_audio():
+                self.logger.debug(
+                    "event=offline.audio.segment session_id=%s start_time=%.3f end_time=%.3f samples=%s",
+                    session_id, audio.start_time, audio.end_time, audio.data.size,
+                )
+                features = self.analysis_service.extract_audio(audio.data)
+                records.append(AudioFeatureRecord(
+                    session_id=session_id,
+                    start_time=audio.start_time,
+                    end_time=audio.end_time,
+                    **features.to_dict(),
+                ))
+                text = self.analysis_service.transcribe(audio.data)
+                if text is not None:
+                    records.append(Transcript(
+                        session_id=session_id,
+                        start_time=audio.start_time,
+                        end_time=audio.end_time,
+                        transcript=text,
+                    ))
 
-                self.session_service.add_snapshot(snapshot)
-                analyzed_count += 1
-
-            if analyzed_count == 0:
+            if not records:
+                self.logger.warning("event=offline.analysis.empty session_id=%s", session_id)
                 raise NoLandmarksError()
-
+            
+            self.logger.debug("event=offline.persist.start session_id=%s records=%s", session_id, len(records))
+            self.session_service.save_analysis_records(records)
             self.session_service.end(user_id, session_id)
 
             response = OfflineResponse(
@@ -80,15 +99,19 @@ class OfflineService:
             )
 
             self.logger.info(
-                "event=offline.process.done session_id=%s chunks=%s",
+                "event=offline.process.done session_id=%s records=%s",
                 session_id,
-                analyzed_count,
+                len(records),
             )
 
             return response
 
         except AppError:
             raise
+
+        except av.FFmpegError as error:
+            self.logger.exception("event=offline.media.failed session_id=%s", session_id)
+            raise InvalidVideoError() from error
 
         except Exception:
             self.logger.exception(

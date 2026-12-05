@@ -141,7 +141,7 @@ export const toReportView = (response: BackendReportResponse): ReportView => {
     series: response.score_series.series,
     timeline: response.score_series.timestamps_sec.map((time, index) => ({
       id: `report-${index + 1}`,
-      time: Math.round(time),
+      time,
       overallScore: clampScore(overallSeries[index]),
     })),
     summary: response.summary,
@@ -166,7 +166,7 @@ export const buildProgressReport = (snapshots: LiveSnapshot[]): ReportView | nul
     series: { overall: overallScores },
     timeline: snapshots.map((snapshot, index) => ({
       id: `live-${index + 1}`,
-      time: Math.round(snapshot.timestamp),
+      time: snapshot.timestamp,
       overallScore: snapshot.overallScore,
     })),
   };

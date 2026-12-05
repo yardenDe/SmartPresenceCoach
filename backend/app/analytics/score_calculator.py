@@ -1,15 +1,15 @@
 from analytics.config import METRIC_DEFINITIONS
 from analytics.math_utils import average_scores, normalize_metric
-from models.snapshot import Snapshot
-from schemas.analysis import Scores
+from analytics.config import AudioMetrics, Scores, VideoMetrics
 
 
 class ScoreCalculator:
     def calculate(
         self,
-        snapshot: Snapshot,
+        video: VideoMetrics | None = None,
+        audio: AudioMetrics | None = None,
     ) -> Scores | None:
-        normalized = self._normalize_metrics(snapshot)
+        normalized = self._normalize_metrics(video, audio)
         if all(value is None for value in normalized.values()):
             return None
 
@@ -35,14 +35,7 @@ class ScoreCalculator:
             normalized.get("hand_movement"),
             normalized.get("average_volume"),
         )
-
-        overall = average_scores(
-            focus,
-            engagement,
-            posture,
-            composure,
-            presence,
-        )
+        overall = average_scores(focus, engagement, posture, composure, presence)
 
         return Scores(
             focus=focus,
@@ -55,12 +48,13 @@ class ScoreCalculator:
 
     @staticmethod
     def _normalize_metrics(
-        snapshot: Snapshot,
+        video: VideoMetrics | None,
+        audio: AudioMetrics | None,
     ) -> dict[str, float | None]:
-        return {
-            metric_name: normalize_metric(
-                getattr(snapshot, metric_name),
-                definition,
-            )
-            for metric_name, definition in METRIC_DEFINITIONS.items()
-        }
+        normalized = {}
+        for name, definition in METRIC_DEFINITIONS.items():
+            value = getattr(video, name, None)
+            if value is None:
+                value = getattr(audio, name, None)
+            normalized[name] = normalize_metric(value, definition)
+        return normalized

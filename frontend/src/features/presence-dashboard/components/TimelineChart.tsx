@@ -78,9 +78,14 @@ const chartY = (score: number, frame: ChartFrame) =>
 
 const buildPath = (entry: TimelineSeries, maxSeconds: number, frame: ChartFrame) =>
   entry.values
-    .map((value, index) => {
-      const score = Math.max(0, Math.min(100, value ?? 0));
-      const x = chartX(seriesTimes(entry)[index] ?? index, maxSeconds, frame);
+    .flatMap((value, index) =>
+      value === null || !Number.isFinite(value)
+        ? []
+        : [{ value, time: seriesTimes(entry)[index] ?? index }],
+    )
+    .map((point, index) => {
+      const score = Math.max(0, Math.min(100, point.value));
+      const x = chartX(point.time, maxSeconds, frame);
       const y = chartY(score, frame);
 
       return `${index === 0 ? "M" : "L"} ${x} ${y}`;
@@ -117,7 +122,7 @@ const buildTimeTicks = (series: TimelineSeries[], frame: ChartFrame) => {
   const lastTick = ticks[ticks.length - 1] ?? 0;
 
   if (lastTick < maxSeconds) {
-    ticks.push(Math.ceil(maxSeconds));
+    ticks.push(maxSeconds);
   }
 
   return ticks.map((seconds) => {

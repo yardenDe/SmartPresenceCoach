@@ -6,20 +6,20 @@ from google import genai
 from sqlalchemy.orm import Session 
 from groq import Groq 
 
-from core.config import get_settings 
+from core.settings import get_settings 
 from core.logger import get_logger 
 from core.exceptions import InvalidCredentialsError, LLMUnavailableError 
 from core.security import SecurityService 
 from db.db_manager import SessionLocal 
-from audio.audio_pipeline import AudioPipeline
-from audio.librosa_engine import LibrosaEngine
-from analytics.audio.manager import AudioAnalyticsManager
-from analytics.manager import AnalyticsManager 
+from extraction.extraction_manager import ExtractionManager
+from extraction.audio.librosa_engine import LibrosaEngine
+from analytics.audio.audio_analytics_manager import AudioAnalyticsManager
+from analytics.analytics_manager import AnalyticsManager 
 from analytics.score_calculator import ScoreCalculator
-from analytics.visual.manager import VisualAnalyticsManager
-from llm.manager import Manager 
+from analytics.visual.visual_analytics_manager import VisualAnalyticsManager
+from llm.llm_manager import LLMManager 
 from repositories.session_repository import SessionRepository 
-from repositories.snapshot_repository import SnapshotRepository 
+from repositories.analysis_repository import AnalysisRepository
 from repositories.report_repository import ReportRepository 
 from repositories.user_repository import UserRepository 
 from services.auth_service import AuthService 
@@ -28,15 +28,12 @@ from services.live_service import LiveService
 from services.llm_service import LLMService 
 from services.offline_service import OfflineService 
 from services.report_service import ReportService 
-from infrastructure.session_buffer import SessionBuffer
 from services.analysis_service import AnalysisService
 from services.session_service import SessionService 
-from vision.mediapipe_detector import MediaPipeDetector 
-from vision.vision_pipeline import VisionPipeline 
-from media.audio_extractor import AudioExtractor
-from media.storage import storage 
-from audio.transcriber import Transcriber 
-from media.frame_extractor import FrameExtractor 
+from extraction.video.mediapipe_detector import MediaPipeDetector 
+from extraction.video.landmarks_extractor import LandmarksExtractor 
+from media.storage import Storage 
+from extraction.audio.transcriber import Transcriber 
 
 
 
@@ -45,9 +42,9 @@ security = HTTPBearer()
 logger = get_logger("app.core.dependencies") 
 
 _detector_instance = None 
-_session_buffer = SessionBuffer() 
 _llm_manager = None 
 _transcriber = None 
+_librosa_engine = None
 
 def get_db() -> Generator[Session, None, None]: 
     db = SessionLocal() 
@@ -70,8 +67,8 @@ def get_session_repository(db: Session = Depends(get_db)) -> SessionRepository:
     return SessionRepository(db) 
 
 
-def get_snapshot_repository(db: Session = Depends(get_db)) -> SnapshotRepository: 
-    return SnapshotRepository(db) 
+def get_analysis_repository(db: Session = Depends(get_db)) -> AnalysisRepository:
+    return AnalysisRepository(db)
 
 
 def get_report_repository(db: Session = Depends(get_db)) -> ReportRepository: 
@@ -100,22 +97,19 @@ def get_analytics_manager(
     )
 
 
-def get_storage() -> storage: 
-    return storage() 
-
-def get_frame_extractor() -> FrameExtractor: 
-    return FrameExtractor() 
-
-
-def get_audio_extractor() -> AudioExtractor:
-    return AudioExtractor()
-
+def get_storage() -> Storage: 
+    return Storage() 
 
 def get_librosa_engine() -> LibrosaEngine:
-    return LibrosaEngine()
+    global _librosa_engine
+    if _librosa_engine is None:
+        engine = LibrosaEngine()
+        engine.warmup()
+        _librosa_engine = engine
+    return _librosa_engine
 
 
-def get_llm() -> Manager: 
+def get_llm() -> LLMManager: 
     global _llm_manager 
 
     if _llm_manager is None: 
@@ -124,7 +118,7 @@ def get_llm() -> Manager:
         if not settings.LLM_API_KEY: 
             raise LLMUnavailableError() 
 
-        _llm_manager = Manager( 
+        _llm_manager = LLMManager( 
             client=genai.Client(api_key=settings.LLM_API_KEY), 
             model=settings.LLM_MODEL, 
             temperature=settings.LLM_TEMPERATURE, 
@@ -176,8 +170,8 @@ def close_mp_detector() -> None:
 
 def get_vision_pipeline( 
     detector: MediaPipeDetector = Depends(get_mp_detector), 
-) -> VisionPipeline: 
-    return VisionPipeline(
+) -> LandmarksExtractor: 
+    return LandmarksExtractor(
         detector=detector,
     )
 
@@ -204,31 +198,25 @@ def get_auth_service(
     return AuthService(user_repository=user_repository, security_service=security_service) 
 
 
-def get_session_buffer() -> SessionBuffer: 
-    return _session_buffer 
-
-
 def get_session_service( 
     session_repository: SessionRepository = Depends(get_session_repository), 
-    session_buffer: SessionBuffer = Depends(get_session_buffer), 
-    snapshot_repository: SnapshotRepository = Depends(get_snapshot_repository), 
+    analysis_repository: AnalysisRepository = Depends(get_analysis_repository),
 ) -> SessionService: 
     return SessionService( 
         session_repository=session_repository, 
-        session_buffer=session_buffer, 
-        snapshot_repository=snapshot_repository, 
+        analysis_repository=analysis_repository,
     ) 
 
 
 def get_report_service( 
     session_service: SessionService = Depends(get_session_service), 
-    snapshot_repository: SnapshotRepository = Depends(get_snapshot_repository), 
+    analysis_repository: AnalysisRepository = Depends(get_analysis_repository),
     report_repository: ReportRepository = Depends(get_report_repository), 
     score_calculator: ScoreCalculator = Depends(get_score_calculator),
 ) -> ReportService: 
     return ReportService( 
         session_service=session_service, 
-        snapshot_repository=snapshot_repository, 
+        analysis_repository=analysis_repository,
         report_repository=report_repository, 
         score_calculator=score_calculator,
     ) 
@@ -255,53 +243,48 @@ def get_transcriber() -> Transcriber | None:
     return _transcriber
 
 
-def get_audio_pipeline(
-    engine: LibrosaEngine = Depends(get_librosa_engine),
+def get_extraction_manager(
+    video_extractor: LandmarksExtractor = Depends(get_vision_pipeline),
+    audio_engine: LibrosaEngine = Depends(get_librosa_engine),
     transcriber: Transcriber | None = Depends(get_transcriber),
-) -> AudioPipeline:
-    return AudioPipeline(engine=engine, transcriber=transcriber)
+) -> ExtractionManager:
+    return ExtractionManager(
+        video_extractor=video_extractor,
+        audio_engine=audio_engine,
+        transcriber=transcriber,
+    )
 
 
 def get_analysis_service(
     score_calculator: ScoreCalculator = Depends(get_score_calculator),
-    analytics: AnalyticsManager = Depends(get_analytics_manager), 
-    vision_pipeline: VisionPipeline = Depends(get_vision_pipeline),
-    audio_pipeline: AudioPipeline = Depends(get_audio_pipeline),
+    analytics: AnalyticsManager = Depends(get_analytics_manager),
+    extraction: ExtractionManager = Depends(get_extraction_manager),
 ) -> AnalysisService:
     return AnalysisService(
         score_calculator=score_calculator,
-        analytics=analytics, 
-        vision_pipeline=vision_pipeline,
-        audio_pipeline=audio_pipeline,
-    ) 
+        analytics=analytics,
+        extraction=extraction,
+    )
 
 
 def get_live_service( 
-    storage: storage = Depends(get_storage), 
-    frame_extractor: FrameExtractor = Depends(get_frame_extractor),
-    audio_extractor: AudioExtractor = Depends(get_audio_extractor),
+    storage: Storage = Depends(get_storage), 
     analysis_service: AnalysisService = Depends(get_analysis_service),
     session_service: SessionService = Depends(get_session_service), 
 ) -> LiveService: 
     return LiveService( 
         storage=storage, 
-        frame_extractor=frame_extractor,
-        audio_extractor=audio_extractor,
         analysis_service=analysis_service,
         session_service=session_service,
     ) 
 
 def get_offline_service( 
-    storage: storage = Depends(get_storage), 
-    frame_extractor: FrameExtractor = Depends(get_frame_extractor),
-    audio_extractor: AudioExtractor = Depends(get_audio_extractor),
+    storage: Storage = Depends(get_storage), 
     analysis_service: AnalysisService = Depends(get_analysis_service),
     session_service: SessionService = Depends(get_session_service), 
 ) -> OfflineService: 
     return OfflineService( 
         storage=storage, 
-        frame_extractor=frame_extractor,
-        audio_extractor=audio_extractor,
         analysis_service=analysis_service,
         session_service=session_service,
     )
