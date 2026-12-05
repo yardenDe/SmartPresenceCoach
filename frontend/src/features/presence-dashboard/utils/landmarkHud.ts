@@ -149,6 +149,7 @@ const drawBodyHud = (
   landmarks: PoseLandmark[],
   width: number,
   height: number,
+  points: readonly number[] = BODY_POINTS,
 ) => {
   if (!landmarks.length) {
     return;
@@ -168,7 +169,7 @@ const drawBodyHud = (
   context.strokeStyle = LANDMARK_COLOR;
   context.globalAlpha = LANDMARK_ALPHA;
   context.lineWidth = pointRadius(width, height, 0.0012, 0.9);
-  drawPoints(context, landmarks, BODY_POINTS, width, height, LANDMARK_POINT_RADIUS);
+  drawPoints(context, landmarks, points, width, height, LANDMARK_POINT_RADIUS);
   context.restore();
 };
 
@@ -297,7 +298,19 @@ export const drawHolisticHud = (canvas: HTMLCanvasElement, results: HolisticResu
   }
 
   context.clearRect(0, 0, canvas.width, canvas.height);
-  drawBodyHud(context, results.poseLandmarks ?? [], canvas.width, canvas.height);
+  const bodyLandmarks = [...(results.poseLandmarks ?? [])];
+  const leftWrist = results.leftHandLandmarks?.[0];
+  const rightWrist = results.rightHandLandmarks?.[0];
+  if (bodyLandmarks[15] && leftWrist) {
+    bodyLandmarks[15] = leftWrist;
+  }
+  if (bodyLandmarks[16] && rightWrist) {
+    bodyLandmarks[16] = rightWrist;
+  }
+  const bodyPoints = BODY_POINTS.filter(
+    (index) => (index !== 15 || !leftWrist) && (index !== 16 || !rightWrist),
+  );
+  drawBodyHud(context, bodyLandmarks, canvas.width, canvas.height, bodyPoints);
   drawHandHud(context, results.leftHandLandmarks ?? [], canvas.width, canvas.height);
   drawHandHud(context, results.rightHandLandmarks ?? [], canvas.width, canvas.height);
   drawFaceHud(context, results.faceLandmarks ?? [], canvas.width, canvas.height);

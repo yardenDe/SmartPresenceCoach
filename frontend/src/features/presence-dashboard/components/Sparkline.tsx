@@ -9,11 +9,14 @@ export const Sparkline = ({ values, color }: SparklineProps) => {
   const padding = 4;
   const safeValues = values.length ? values : [null];
   const path = safeValues
-    .map((value, index) => {
-      const score = Math.max(0, Math.min(100, value ?? 0));
+    .flatMap((value, index) =>
+      value === null || !Number.isFinite(value) ? [] : [{ value, index }],
+    )
+    .map((point, index) => {
+      const score = Math.max(0, Math.min(100, point.value));
       const x =
         safeValues.length > 1
-          ? padding + (index * (width - padding * 2)) / (safeValues.length - 1)
+          ? padding + (point.index * (width - padding * 2)) / (safeValues.length - 1)
           : width / 2;
       const y = height - padding - (score / 100) * (height - padding * 2);
 

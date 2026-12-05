@@ -46,13 +46,9 @@ export const RawMetricCard = ({ definition: [key, title, description], summary, 
   const end = Math.max(start + 1, ...available.map((point) => point.time as number));
   const x = (time: number) => 66 + (time - start) / (end - start) * 376;
   const y = (value: number) => 190 - (value - low) / (high - low) * 164;
-  let connected = false;
-  const path = points.map((point) => {
-    if (!finite(point.value) || !finite(point.time)) { connected = false; return ""; }
-    const segment = `${connected ? "L" : "M"} ${x(point.time)} ${y(point.value)}`;
-    connected = true;
-    return segment;
-  }).join(" ");
+  const path = available.map((point, index) =>
+    `${index === 0 ? "M" : "L"} ${x(point.time as number)} ${y(point.value as number)}`,
+  ).join(" ");
 
   return (
     <article className="hud-panel min-w-0 p-5">
