@@ -23,10 +23,10 @@ class LandmarksExtractor:
         self,
         pose_result: PoseLandmarkerResult,
     ) -> FrameLandmarks | None:
-        if not pose_result.pose_landmarks:
+        if not pose_result.pose_world_landmarks:
             return None
 
-        pose_landmarks = pose_result.pose_landmarks[0]
+        pose_landmarks = pose_result.pose_world_landmarks[0]
         extracted = {}
 
         for field in fields(FrameLandmarks):
@@ -36,6 +36,7 @@ class LandmarksExtractor:
             extracted[field.name] = Landmark(
                 x=point.x,
                 y=point.y,
+                z=point.z,
             )
 
         return FrameLandmarks(**extracted)
